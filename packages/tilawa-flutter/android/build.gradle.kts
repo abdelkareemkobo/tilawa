@@ -34,6 +34,6 @@ kotlin {
 }
 
 dependencies {
-    // @tilawa/core's version: the Android SDK is versioned with the engine it carries. See README.md, Android.
-    implementation("dev.tilawa:tilawa-android:3.0.0")
+    // LiteRT fork of tilawa-android (-30 MB on arm64-v8a vs onnxruntime-android, native C Fbank in libtilawa.so).
+    implementation("dev.tilawa:tilawa-android:3.0.0-litert")
 }
