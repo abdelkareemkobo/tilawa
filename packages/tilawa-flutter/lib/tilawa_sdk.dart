@@ -26,6 +26,7 @@ class TilawaOptions {
     this.threads,
     this.telemetry = true,
     this.onProgress,
+    this.extra = const {},
   });
 
   /// Tilawa v6 ships the `lite` tier across iOS, macOS, Android and web.
@@ -44,11 +45,15 @@ class TilawaOptions {
   /// Download progress of the model and the reference.
   final void Function(LoadProgress progress)? onProgress;
 
+  /// Extra engine options (e.g. custom LiteRT `manifest` and `verifierManifest`).
+  final Map<String, Object?> extra;
+
   Map<String, Object?> _toMap() => {
         'tier': tier.name,
         'assetBase': ?assetBase,
         'threads': ?threads,
         'telemetry': telemetry,
+        if (extra.isNotEmpty) 'extra': extra,
       };
 }
 

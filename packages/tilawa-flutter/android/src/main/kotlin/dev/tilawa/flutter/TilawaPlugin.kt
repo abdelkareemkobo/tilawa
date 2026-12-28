@@ -124,12 +124,15 @@ class TilawaPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventChanne
                 val o = call.argument<Map<String, Any?>>("options")!!
                 // A hot restart reuses ids: the old Tilawa goes first, so its microphone stops and two models never load.
                 tilawas.remove(id)?.let(::drop)?.dispose()
+                @Suppress("UNCHECKED_CAST")
+                val extra = (o["extra"] as? Map<String, Any?>) ?: emptyMap()
                 val t = Tilawa.create(context, TilawaOptions(
                     tier = o["tier"] as String,
                     assetBase = o["assetBase"] as String?,
                     threads = o["threads"] as Int?,
                     telemetry = o["telemetry"] as Boolean,
                     telemetryPlatform = "flutter-android",
+                    extra = extra,
                     onProgress = { p ->
                         val stage = if (p.key.startsWith("reference/")) "reference" else "model"
                         scope.launch { sink?.success(mapOf("tilawa" to id, "progress" to mapOf("stage" to stage, "loaded" to p.loaded, "total" to p.total))) }
