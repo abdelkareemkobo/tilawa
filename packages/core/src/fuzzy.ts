@@ -73,6 +73,29 @@ function indelCost(p: string, lengthening: boolean): number {
   return UNIT;
 }
 
+// Streaming fits and local tracking walk a whole column for one observed phoneme. Share its prices
+// across columns and fits, without subTable's EDIT: local tracking counts edits separately.
+interface ColumnCosts {
+  plain: number;
+  sub: (ref: string) => number;
+}
+const columns = new Map<string, ColumnCosts>();
+export function columnCosts(obs: string): ColumnCosts {
+  const cached = columns.get(obs);
+  if (cached) return cached;
+  const row = new Map<string, number>();
+  const costs = {
+    plain: indelCost(obs, false),
+    sub(ref: string) {
+      let cost = row.get(ref);
+      if (cost === undefined) row.set(ref, (cost = subCost(ref, obs)));
+      return cost;
+    },
+  };
+  columns.set(obs, costs);
+  return costs;
+}
+
 /** Length of the run of `s[k]` that contains `k`. */
 function runAt(s: string, k: number): number {
   let a = k;
@@ -162,12 +185,15 @@ export function growingFit(ref: string, lo: number, hi: number) {
       return heard;
     },
     push(p: string) {
+      const costs = columnCosts(p);
+      const plain = costs.plain + EDIT;
       const next = new Float64Array(n + 1);
       let min = (next[0] = col[0] + (insertionCost(ref, lo, p, hi) + EDIT));
       for (let i = 1; i <= n; i++) {
         const r = ref[lo + i - 1];
-        let v = col[i] + (insertionCost(ref, lo + i, p, hi) + EDIT);
-        const sub = col[i - 1] + (r === p ? 0 : subCost(r, p) + EDIT);
+        const beside = r === p || (i < n && ref[lo + i] === p);
+        let v = col[i] + (beside ? insertionCost(ref, lo + i, p, hi) + EDIT : plain);
+        const sub = col[i - 1] + (r === p ? 0 : costs.sub(r) + EDIT);
         if (sub < v) v = sub;
         const gap = next[i - 1] + del[i];
         if (gap < v) v = gap;

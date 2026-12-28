@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createChecker, createTracker, loadReferenceIndex, normalizePhonemesForReference } from "../src/index.js";
 import type { PhraseAsset, ReferenceAssetV6 } from "../src/index.js";
-import { subCost } from "../src/fuzzy.js";
+import { alignSubstring, growingFit, subCost } from "../src/fuzzy.js";
+import { createLocalSearch } from "../src/local.js";
 
 const v6_45: ReferenceAssetV6 = JSON.parse(readFileSync(new URL("../assets/ref-v6-45.json", import.meta.url), "utf8"));
 const phrasesV1: PhraseAsset = JSON.parse(readFileSync(new URL("../assets/phrases-v1.json", import.meta.url), "utf8"));
@@ -57,6 +58,35 @@ describe("ref-v6 clean-room loader", () => {
     expect(subCost("ق", "ك")).toBeGreaterThan(0);
     expect(subCost("ص", "س")).toBeGreaterThan(0);
     expect(subCost("ā", "a")).toBeLessThan(subCost("ā", "i"));
+  });
+
+  it("prices held sounds and allophones like a strict alignment at every prefix, including clipped runs", () => {
+    const ref = "āāقننمممŋŋɱɱرīī";
+    for (const [lo, hi] of [[0, ref.length], [1, 9], [2, 12], [3, 6]]) {
+      const fit = growingFit(ref, lo, hi);
+      let heard = "";
+      for (const p of "āāāQنننممŋŋŋɱʀīīī") {
+        fit.push(p);
+        heard += p;
+        const full = alignSubstring(ref, lo, hi, heard, (offset) => offset === lo, { strictStart: true });
+        expect(fit.cost()).toBe(full!.cost);
+      }
+    }
+  });
+
+  it("advances straight into At-Tawba but not Yunus, including after a rewind", () => {
+    for (const surah of [9, 10]) {
+      const { start } = idx45.words.find((w) => w.surah === surah)!;
+      const search = createLocalSearch(idx45, { offset: start, origin: start - 1, edits: 0 });
+      const saved = search.save();
+      search.step(idx45.phonemes[start]);
+      const first = search.position();
+      expect(first.offset).toBe(surah === 9 ? start + 1 : start);
+      for (const p of idx45.phonemes.slice(start + 1, start + 20)) search.step(p);
+      search.restore(saved);
+      search.step(idx45.phonemes[start]);
+      expect(search.position()).toEqual(first);
+    }
   });
 
   it("tracks and checks Al-Fatihah 1:1-1:3 on ref-v6-45 without any boundary token", () => {

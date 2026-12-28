@@ -10,6 +10,14 @@ target_compile_definitions(tilawa PRIVATE _GNU_SOURCE CONFIG_VERSION="${QJS_VERS
 # -O2 in every build type: a debug build of the app still runs the engine at speed. -fwrapv as QuickJS's Makefile.
 target_compile_options(tilawa PRIVATE -O2 -fwrapv -Wno-sign-compare -Wno-unused-parameter)
 
+option(TILAWA_NATIVE_SEARCH "Use the QuickJS native local search column" OFF)
+if(TILAWA_NATIVE_SEARCH)
+  target_sources(tilawa PRIVATE local_step.c)
+  target_compile_definitions(tilawa PRIVATE TILAWA_NATIVE_SEARCH=1)
+  # Keep binary64 costs and ties identical to the JS recurrence, including the jump distance calculation.
+  set_source_files_properties(local_step.c PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+endif()
+
 if(ANDROID)
   target_link_libraries(tilawa m)
   target_link_options(tilawa PRIVATE -Wl,-z,max-page-size=16384) # 16 KB pages (Android 15+)

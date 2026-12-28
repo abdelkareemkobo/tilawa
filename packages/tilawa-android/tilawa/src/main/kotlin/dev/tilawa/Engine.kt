@@ -151,6 +151,15 @@ internal class Engine(
         "run" -> run(JSONObject(arg!!), buffers!!)
         "release" -> models.remove(arg!!)?.close()
         "loadText" -> ensure(JSONObject(arg!!)).readBytes()
+        "loadVerifiedText" -> {
+            // A packaged vocabulary is valid only for these exact bytes, even on a same-size cache hit.
+            val file = JSONObject(arg!!)
+            val text = ensure(file).readBytes()
+            if (MessageDigest.getInstance("SHA-256").digest(text).hex() != file.getString("sha256")) {
+                throw IOException("${file.getString("key")} failed verification")
+            }
+            text
+        }
         "storeGet" -> store?.get(arg!!)
         "storeSet" -> JSONArray(arg!!).let { store?.set(it.getString(0), it.getString(1)) }
         "fetch" -> fetch(JSONObject(arg!!))
@@ -203,6 +212,8 @@ internal class Engine(
         return runner.run(req, buffers)
     }
 
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
     /** The cached file for `file.key`, downloaded and verified when missing or the wrong size (ADR 0002, Files). */
     private fun ensure(file: JSONObject): File {
         val key = file.getString("key")
@@ -230,7 +241,7 @@ internal class Engine(
                 }
             }
         }
-        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+        val sha256 = digest.digest().hex()
         if (n != bytes || sha256 != file.getString("sha256")) {
             part.delete()
             throw IOException("$key failed verification: ${if (n > bytes) "over" else n} of $bytes bytes, sha256 $sha256")
@@ -312,6 +323,7 @@ internal class Engine(
                 },
                 release: (model) => void host("release", model),
                 loadText: (file) => host("loadText", JSON.stringify(file)),
+                loadVerifiedText: (file) => host("loadVerifiedText", JSON.stringify(file)),
                 store: { get: (k) => host("storeGet", k) ?? null, set: (k, v) => void host("storeSet", JSON.stringify([k, v])) },
                 fetch: (request) => later("fetch", request),
               };

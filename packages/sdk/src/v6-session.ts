@@ -28,6 +28,7 @@ import {
   trackerInput,
 } from "@tilawa/core";
 import type {
+  AlignedWordSpan,
   CapabilityEvent,
   CheckerEvent,
   EngineEvent,
@@ -207,21 +208,22 @@ export function refineV6TimelineFromPosteriorFrames(
     const fEnd = nextChunk
       ? Math.min(pf.endFrame, Math.ceil((nextChunk[0].t10 + 40) / 4))
       : pf.endFrame;
-    let chWis =
-      ci === 0
-        ? backfillPrefixWordsCtc(
-            pf,
-            index,
-            ch.map((x) => x.wi),
-            fStart,
-            fEnd,
-            { maxBackfill: 5, minWi, tokenToId },
-          )
-        : ch.map((x) => x.wi);
+    let chWis = ch.map((x) => x.wi);
+    // Local to these frames, reference, tokens and shift. Null is a scored but infeasible alignment.
+    let base: AlignedWordSpan[] | null | undefined;
+    if (ci === 0) {
+      chWis = backfillPrefixWordsCtc(pf, index, chWis, fStart, fEnd, {
+        maxBackfill: 5, minWi, tokenToId, shift10ms,
+        onBaseAligned: (spans) => { base = spans; },
+      });
+    }
     if (fillGaps) {
       chWis = fillSpokenGapsCtc(pf, index, chWis, fStart, fEnd, { tokenToId });
     }
-    const aligned = alignWordsCtc40ms(pf, index, chWis, fStart, fEnd, { shift10ms, tokenToId });
+    const aligned =
+      base !== undefined && chWis.length === ch.length && chWis.every((wi, i) => wi === ch[i].wi)
+        ? base
+        : alignWordsCtc40ms(pf, index, chWis, fStart, fEnd, { shift10ms, tokenToId });
     if (aligned && aligned.length === chWis.length) {
       for (let i = 0; i < aligned.length; i++) {
         const wi = aligned[i].wi;

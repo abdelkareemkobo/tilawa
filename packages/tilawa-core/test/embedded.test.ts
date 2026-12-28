@@ -10,6 +10,7 @@ import { createTilawa } from "../src/node.js";
 import { createRecorder, encodeReport } from "../src/report/index.js";
 import { createTilawaWith } from "../src/tilawa.js";
 import { tinyV6Dir, wav } from "./helpers.js";
+import { androidReference } from "../scripts/android-reference.js";
 
 // To see the options `create` hands to createTilawa.
 vi.mock("../src/tilawa.js", async (importOriginal) => {
@@ -82,6 +83,32 @@ async function recite(t: Tilawa, f32 = (a: Float32Array) => a) {
 }
 
 describe("@tilawa/core/embedded", () => {
+  it("uses the Android vocabulary only for the exact asset verified by the host", () => {
+    const bind = vi.fn();
+    const vocabulary = androidReference(REFERENCE.sha256, bind);
+    const { host } = ortHost(tinyV6Dir);
+    const base = "file:///registry/";
+    expect(vocabulary.load(host, base, REFERENCE)).toBeUndefined();
+    const verified = { ...host, loadVerifiedText: (file: HostFile) => asset(file.key) };
+    expect(vocabulary.load(verified, base, { ...REFERENCE, sha256: "different" })).toBeUndefined();
+
+    const reference = vocabulary.load(verified, base, REFERENCE)!;
+    // A caller can supply a reference with the same version, even during another verified load.
+    vocabulary.index({ ...reference });
+    expect(bind).not.toHaveBeenCalled();
+    const index = vocabulary.index(reference);
+    expect(bind.mock.calls[0][0]).toBe(index);
+    vocabulary.index(reference);
+    expect(bind).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a corrupt cached Android reference instead of using the unverified loader", () => {
+    const { host } = ortHost(tinyV6Dir);
+    const vocabulary = androidReference(REFERENCE.sha256, vi.fn());
+    host.loadVerifiedText = () => { throw new Error("reference failed verification"); };
+    expect(() => vocabulary.load(host, "file:///registry/", REFERENCE)).toThrow("reference failed verification");
+  });
+
   it("is one script that defines the global Tilawa in a bare realm", () => {
     expect(source).not.toMatch(/^\s*(import|export)\s/m);
     const { realm, Tilawa } = load();

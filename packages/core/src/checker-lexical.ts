@@ -1,3 +1,4 @@
+import { packagedAlternatives, type AlternativeLookup } from "./checker-alternatives.js";
 import { CONSONANTS, deletionCost, insertionCost, subCost, UNIT } from "./fuzzy.js";
 import type { ReferenceIndex } from "./reference.js";
 
@@ -199,6 +200,56 @@ function stripTrailVowel(s: string): string {
   return last === "a" || last === "i" || last === "u" ? s.slice(0, -1) : s;
 }
 
+const contextKey = (before?: string, after?: string) => `${before ?? "^"}|${after ?? "$"}`;
+
+/** Single source for both the packaged vocabulary and the lazy fallback for other references. */
+export function alternativeTables({ words, phonemes, isolatedWordForms }: ReferenceIndex) {
+  const isolated = new Set<string>();
+  if (isolatedWordForms) {
+    const seenIso = new Set<string>();
+    for (let i = 0; i < isolatedWordForms.length; i++) {
+      const raw = isolatedWordForms[i];
+      if (!raw || seenIso.has(raw)) continue;
+      seenIso.add(raw);
+      const f = form(raw);
+      if (f) isolated.add(f);
+    }
+  }
+  const connected = new Map<string, Set<string>>();
+  const formMemo = new Map<string, string>();
+  const nWords = words.length;
+  for (let wi = 0; wi < nWords; wi++) {
+    const w = words[wi];
+    if (w.start === w.end) continue;
+    let prevIdx = wi - 1;
+    while (prevIdx >= 0 && words[prevIdx].surah === w.surah && words[prevIdx].ayah === w.ayah && words[prevIdx].start === words[prevIdx].end) prevIdx--;
+    const before = prevIdx >= 0 && words[prevIdx].surah === w.surah && words[prevIdx].ayah === w.ayah ? phonemes[words[prevIdx].end - 1] : undefined;
+    let nextIdx = wi + 1;
+    while (nextIdx < nWords && words[nextIdx].surah === w.surah && words[nextIdx].ayah === w.ayah && words[nextIdx].start === words[nextIdx].end) nextIdx++;
+    const after = nextIdx < nWords && words[nextIdx].surah === w.surah && words[nextIdx].ayah === w.ayah ? phonemes[words[nextIdx].start] : undefined;
+    const raw = phonemes.slice(w.start, w.end);
+    let text = formMemo.get(raw);
+    if (text === undefined) {
+      text = form(raw);
+      formMemo.set(raw, text);
+    }
+    let contexts = connected.get(text);
+    if (!contexts) {
+      contexts = new Set<string>();
+      connected.set(text, contexts);
+    }
+    contexts.add(contextKey(before, after));
+  }
+  return { isolated, connected };
+}
+
+function alternativeLookup(index: ReferenceIndex): AlternativeLookup {
+  const packaged = packagedAlternatives(index);
+  if (packaged) return packaged;
+  const { isolated, connected } = alternativeTables(index);
+  return (word, key) => isolated.has(word) || (key !== undefined && connected.get(word)?.has(key) === true);
+}
+
 /** Shared by checker instances; only supported reference pronunciations enter the whole-word vocabulary. */
 const cache = new WeakMap<ReferenceIndex, ReturnType<typeof build>>();
 function build(index: ReferenceIndex) {
@@ -242,7 +293,7 @@ function build(index: ReferenceIndex) {
   let attestedWordsBareCache: Set<string> | null = null;
   let stemCache: { byStem: Map<string, string[]>; rawByForm: Map<string, string[]> } | null = null;
   let skelCache: Map<string, string[]> | null = null;
-  let altCache: { isolated: Set<string>; connected: Map<string, Set<string>> } | null = null;
+  let altCache: AlternativeLookup | undefined;
   const caseSwapCache = new Map<number, CaseEndingSwaps | null>();
   const prefixSwapCache = new Map<number, CaseEndingSwaps | null>();
 
@@ -321,50 +372,6 @@ function build(index: ReferenceIndex) {
   };
 
   const boundary = (text: string, before: boolean) => (text.length ? (before ? text[text.length - 1] : text[0]) : undefined);
-  const contextKey = (before?: string, after?: string) => `${before ?? "^"}|${after ?? "$"}`;
-
-  const getAltTables = () => {
-    if (altCache) return altCache;
-    const isolated = new Set<string>();
-    if (isolatedWordForms) {
-      const seenIso = new Set<string>();
-      for (let i = 0; i < isolatedWordForms.length; i++) {
-        const raw = isolatedWordForms[i];
-        if (!raw || seenIso.has(raw)) continue;
-        seenIso.add(raw);
-        const f = form(raw);
-        if (f) isolated.add(f);
-      }
-    }
-    const connected = new Map<string, Set<string>>();
-    const formMemo = new Map<string, string>();
-    const nWords = words.length;
-    for (let wi = 0; wi < nWords; wi++) {
-      const w = words[wi];
-      if (w.start === w.end) continue;
-      let prevIdx = wi - 1;
-      while (prevIdx >= 0 && words[prevIdx].surah === w.surah && words[prevIdx].ayah === w.ayah && words[prevIdx].start === words[prevIdx].end) prevIdx--;
-      const before = prevIdx >= 0 && words[prevIdx].surah === w.surah && words[prevIdx].ayah === w.ayah ? phonemes[words[prevIdx].end - 1] : undefined;
-      let nextIdx = wi + 1;
-      while (nextIdx < nWords && words[nextIdx].surah === w.surah && words[nextIdx].ayah === w.ayah && words[nextIdx].start === words[nextIdx].end) nextIdx++;
-      const after = nextIdx < nWords && words[nextIdx].surah === w.surah && words[nextIdx].ayah === w.ayah ? phonemes[words[nextIdx].start] : undefined;
-      const key = `${before ?? "^"}|${after ?? "$"}`;
-      const raw = phonemes.slice(w.start, w.end);
-      let text = formMemo.get(raw);
-      if (text === undefined) {
-        text = form(raw);
-        formMemo.set(raw, text);
-      }
-      let contexts = connected.get(text);
-      if (!contexts) {
-        contexts = new Set<string>();
-        connected.set(text, contexts);
-      }
-      contexts.add(key);
-    }
-    altCache = { isolated, connected };
-    return altCache;
-  };
 
   const matches = (wi: number, heard: string) => formsOf(wi).includes(form(heard));
   /**
@@ -684,10 +691,10 @@ function build(index: ReferenceIndex) {
     fragmentOfSeam: (wi: number, heard: string) => explainsSeam(wi, heard, true),
     alternative(wi: number, heard: string, context?: { before?: string; after?: string }): boolean {
       const normalized = form(heard);
-      const { isolated, connected } = getAltTables();
+      altCache ??= alternativeLookup(index);
       const key = context && contextKey(context.before === undefined ? undefined : boundary(context.before, true),
         context.after === undefined ? undefined : boundary(context.after, false));
-      const known = isolated.has(normalized) || (key !== undefined && connected.get(normalized)?.has(key));
+      const known = altCache(normalized, key);
       if (!known || matches(wi, heard)) return false;
       const own = formsOf(wi);
       return own.length > 0 && own.every(expected => hardConsonantEdits(expected, normalized) >= 2);

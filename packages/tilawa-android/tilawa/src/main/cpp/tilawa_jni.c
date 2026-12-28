@@ -15,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "quickjs/quickjs.h"
+#ifdef TILAWA_NATIVE_SEARCH
+#include "local_step.h"
+#endif
 
 typedef struct {
     JNIEnv *env; // the env of the Kotlin call in progress
@@ -424,6 +427,17 @@ JNIEXPORT jlong JNICALL Java_dev_tilawa_QuickJs_create(JNIEnv *env, jobject self
     JSValue global = JS_GetGlobalObject(b->ctx);
     JS_SetPropertyStr(b->ctx, global, "__host", JS_NewCFunction(b->ctx, js_host, "__host", 3));
     JS_SetPropertyStr(b->ctx, global, "__fbank", JS_NewCFunction(b->ctx, js_fbank, "__fbank", 3));
+#ifdef TILAWA_NATIVE_SEARCH
+    if (tilawa_install_local_step(b->ctx, global) < 0) {
+        JS_FreeValue(b->ctx, global);
+        throw_java(env, b->ctx, JS_GetException(b->ctx));
+        (*env)->DeleteGlobalRef(env, b->self);
+        JS_FreeContext(b->ctx);
+        JS_FreeRuntime(b->rt);
+        free(b);
+        return 0;
+    }
+#endif
     JS_FreeValue(b->ctx, global);
     return (jlong) (intptr_t) b;
 }

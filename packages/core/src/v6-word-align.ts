@@ -178,7 +178,14 @@ export function backfillPrefixWordsCtc(
   lockedWordIndices: readonly number[],
   frameFrom: number,
   frameTo: number,
-  options: { maxBackfill?: number; minWi?: number; tokenToId: ReadonlyMap<string, number> },
+  options: {
+    maxBackfill?: number;
+    minWi?: number;
+    tokenToId: ReadonlyMap<string, number>;
+    shift10ms?: number;
+    /** If scored, the original locked sequence over the full window, before any insertions. */
+    onBaseAligned?: (spans: AlignedWordSpan[] | null) => void;
+  },
 ): number[] {
   if (lockedWordIndices.length === 0) return [];
   const firstWi = lockedWordIndices[0];
@@ -201,17 +208,30 @@ export function backfillPrefixWordsCtc(
     return ids;
   };
 
+  const prefixIds = (wi: number) => {
+    const w = index.words[wi];
+    if (wi < minWi || !w || w.surah !== firstW.surah || w.ayah !== firstW.ayah) return [];
+    return encodeWord(wi);
+  };
+  if (maxK < 1) return [...lockedWordIndices];
+  const preceding = prefixIds(firstWi - 1);
+  if (!preceding.length) return [...lockedWordIndices];
+
   // Bound scoring strictly to the acoustic end of `tailWis` (never past `tailWis` into later words of a chunk!).
   const tailWis = lockedWordIndices.slice(0, Math.min(6, lockedWordIndices.length));
   const tailIds = tailWis.flatMap(encodeWord);
   if (!tailIds.length) return [...lockedWordIndices];
 
-  const fullBaseAligned = alignWordsCtc40ms(pf, index, lockedWordIndices, f0, f1, { tokenToId: options.tokenToId });
+  const fullBaseAligned = alignWordsCtc40ms(pf, index, lockedWordIndices, f0, f1, options);
+  options.onBaseAligned?.(fullBaseAligned);
   const tailEnd =
     fullBaseAligned && fullBaseAligned.length >= tailWis.length
       ? Math.min(f1, fullBaseAligned[tailWis.length - 1].end40 + 2)
       : f1;
-  const baseTailAligned = alignWordsCtc40ms(pf, index, tailWis, f0, tailEnd, { tokenToId: options.tokenToId });
+  const baseTailAligned =
+    tailWis.length === lockedWordIndices.length && tailEnd === f1
+      ? fullBaseAligned
+      : alignWordsCtc40ms(pf, index, tailWis, f0, tailEnd, options);
   const baseFirstLp = baseTailAligned?.[0]?.meanLogProb ?? -10;
 
   let bestK = 0;
@@ -219,10 +239,7 @@ export function backfillPrefixWordsCtc(
   const prefWis: number[] = [];
   for (let k = 1; k <= maxK; k++) {
     const candWi = firstWi - k;
-    if (candWi < minWi) break;
-    const cw = index.words[candWi];
-    if (!cw || cw.surah !== firstW.surah || cw.ayah !== firstW.ayah) break;
-    const candWordIds = encodeWord(candWi);
+    const candWordIds = k === 1 ? preceding : prefixIds(candWi);
     if (!candWordIds.length) break;
     prefWis.unshift(candWi);
     const candWis = [...prefWis, ...tailWis];

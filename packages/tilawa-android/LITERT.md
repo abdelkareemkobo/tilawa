@@ -22,8 +22,21 @@ Published under MIT at `https://huggingface.co/Abdelkareem/tilawa-v6-litert`:
 
 ```bash
 cd packages/tilawa-core && npm ci && npm run build
-cd ../tilawa-android && ./gradlew :tilawa:publishAllPublicationsToLocalRepository
+cd ../tilawa-android && ./gradlew :tilawa-android:publishAllPublicationsToLocalRepository
 ```
+
+### Optional precomputed vocabulary
+
+With an engine pin that supports the precomputed vocabulary, build the Android bundle from the same checkout as the AAR:
+
+```bash
+cd packages/tilawa-core && npm run build:embedded -- --android
+cd ../tilawa-android && ./gradlew :tilawa-android:assembleRelease -Ptilawa.androidVocabulary=true
+```
+
+This moves the vocabulary lookup table out of the first live mistake check. The loader checks the reference checksum even on cache hits. Without the Gradle option, the AAR uses the standard embedded bundle.
+
+To try the native word search with a matching engine pin, add `-Ptilawa.nativeSearch=true`. This is independent of the vocabulary option. The default build keeps the JavaScript search.
 
 ## Verified On-Device (`OPD2415`, `arm64-v8a`, Android SDK 37)
 

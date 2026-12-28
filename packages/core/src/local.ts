@@ -1,4 +1,6 @@
-import { CONSONANTS, UNIT, deletionCost, insertionCost, subCost } from "./fuzzy.js";
+import { CONSONANTS, UNIT, columnCosts, deletionCost, insertionCost } from "./fuzzy.js";
+import { nativeLocalColumn } from "./local-native.js";
+import { ayahLayout, wordStartFn } from "./reference.js";
 import type { ReferenceIndex } from "./reference.js";
 
 /**
@@ -18,6 +20,20 @@ const AHEAD_AYAHS = 2;
 const SURAH_ENTRY = 3 * UNIT;
 /** Recent cost is averaged over this many observed phonemes. */
 const RECENT = 16;
+
+const entryCache = new WeakMap<ReferenceIndex, ReadonlySet<number>>();
+function surahEntries(index: ReferenceIndex): ReadonlySet<number> {
+  const cached = entryCache.get(index);
+  if (cached) return cached;
+  const entries = new Set<number>();
+  // At-Tawba is the one surah entered without a basmala.
+  for (const i of ayahLayout(index).ayahFirst) {
+    const w = index.words[i];
+    if (i > 0 && w.surah !== 9 && w.surah !== index.words[i - 1].surah) entries.add(w.start);
+  }
+  entryCache.set(index, entries);
+  return entries;
+}
 
 export interface LocalPosition {
   /** Reference phonemes consumed up to here (exclusive end of the last matched phoneme). */
@@ -93,20 +109,10 @@ export function createLocalSearch(
   const consonants = options.countConsonants === true && counting;
   const passage = options.passage;
   const ref = index.phonemes;
-  const ayahOfWord: number[] = [];
-  const ayahStart: number[] = [];
-  const ayahEnd: number[] = [];
-  index.words.forEach((w, i) => {
-    const prev = index.words[i - 1];
-    if (!prev || prev.surah !== w.surah || prev.ayah !== w.ayah) ayahStart.push(w.start);
-    ayahOfWord.push(ayahStart.length - 1);
-    ayahEnd[ayahStart.length - 1] = w.end;
-  });
-  const wordStarts = new Set(index.words.map((w) => w.start));
-  // At-Tawba is the one surah entered without a basmala.
-  const surahFirst = new Set(index.words.filter((w, i) => i > 0 && w.surah !== index.words[i - 1].surah && w.surah !== 9).map((w) => w.start));
+  const { ayahOf: ayahOfWord, ayahFirst, ayahLast } = ayahLayout(index);
+  const wordStarts = wordStartFn(index);
+  const surahFirst = surahEntries(index);
   const surahOf = (offset: number) => index.words[index.wordAt(offset)].surah;
-  const entry = (offset: number) => (surahFirst.has(offset) ? SURAH_ENTRY : 0);
   const crossing = (offset: number) => (surahOf(offset) === surahOf(Math.max(0, best - 1)) ? 0 : SURAH_ENTRY);
   const ayahOf = (offset: number) => ayahOfWord[index.wordAt(Math.max(0, offset - 1))];
 
@@ -123,13 +129,14 @@ export function createLocalSearch(
   let best = start.offset;
   let ayah = -1;
   const recent: number[] = [];
+  const native = nativeLocalColumn(ref, wordStarts, surahFirst, surahOf, JUMP_COST, JUMP_DISTANCE, SURAH_ENTRY);
 
   const recentre = (offset: number) => {
     const a = ayahOf(offset);
     if (a === ayah) return;
     ayah = a;
-    const newLo = ayahStart[Math.max(0, a - BACK_AYAHS)];
-    const newHi = ayahEnd[Math.min(ayahEnd.length - 1, a + AHEAD_AYAHS)];
+    const newLo = index.words[ayahFirst[Math.max(0, a - BACK_AYAHS)]].start;
+    const newHi = index.words[ayahLast[Math.min(ayahLast.length - 1, a + AHEAD_AYAHS)]].end;
     const c = new Float64Array(newHi - newLo + 1).fill(Infinity);
     const o = new Int32Array(c.length);
     const e = new Int32Array(c.length);
@@ -168,7 +175,6 @@ export function createLocalSearch(
   return {
     step(p) {
       const n = cost.length;
-      const base = cost[best - lo];
       // refinements.passageWindow: from inside the declared passage, no jump lands past its end.
       const jumpsTo = passage && best >= passage.from && best <= passage.to ? passage.to : Infinity;
       const c = new Float64Array(n);
@@ -177,76 +183,87 @@ export function createLocalSearch(
       const m = new Int32Array(counting ? n : 0);
       const q = new Int32Array(consonants ? n : 0);
       const r = new Int32Array(consonants ? n : 0);
-      for (let i = 0; i < n; i++) {
-        const at = lo + i;
-        let bc = cost[i] + insertionCost(ref, at, p);
-        let bo = origin[i];
-        let be = edits[i] + 1;
-        let bm = counting ? matches[i] : 0;
-        let bq = consonants ? consonantHits[i] : 0;
-        let br = consonants ? previous[i] : 0;
-        if (i > 0) {
-          const s = subCost(ref[at - 1], p) + entry(at - 1);
-          const edit = ref[at - 1] === p ? 0 : 1;
-          // Consuming a word's first phoneme starts counting that word's matches afresh.
-          const opens = wordStarts.has(at - 1);
-          // A consonant heard as written counts once however long it is held: a doubled one is one consonant.
-          const hit = consonants && edit === 0 && CONSONANTS.has(p) && (opens || ref[at - 2] !== p) ? 1 : 0;
-          // On a tie, consuming the reference beats an insertion, so a correct recitation keeps advancing.
-          if (cost[i - 1] + s <= bc) {
-            bc = cost[i - 1] + s;
-            bo = origin[i - 1];
-            be = edits[i - 1] + edit;
-            if (counting) bm = (opens ? 0 : matches[i - 1]) + 1 - edit;
-            if (consonants) {
-              bq = (opens ? 0 : consonantHits[i - 1]) + hit;
-              br = opens ? matches[i - 1] : previous[i - 1];
+      let k: number;
+      if (native) {
+        k = native.advance(p, lo, best, jumpsTo, !!options.restartNoEntry,
+          cost, origin, edits, matches, consonantHits, previous, c, o, e, m, q, r);
+        recent.push(native.delta[0]);
+      } else {
+        const costs = columnCosts(p);
+        const base = cost[best - lo];
+        for (let i = 0; i < n; i++) {
+          const at = lo + i;
+          const prev = ref[at - 1];
+          let bc = cost[i] + (prev === p || ref[at] === p ? insertionCost(ref, at, p) : costs.plain);
+          let bo = origin[i];
+          let be = edits[i] + 1;
+          let bm = counting ? matches[i] : 0;
+          let bq = consonants ? consonantHits[i] : 0;
+          let br = consonants ? previous[i] : 0;
+          if (i > 0) {
+            const from = at - 1;
+            // Consuming a word's first phoneme starts counting that word's matches afresh.
+            const opens = wordStarts(from);
+            const entry = opens && surahFirst.has(from) ? SURAH_ENTRY : 0;
+            const s = costs.sub(prev) + entry;
+            const edit = prev === p ? 0 : 1;
+            // A consonant heard as written counts once however long it is held: a doubled one is one consonant.
+            const hit = consonants && edit === 0 && CONSONANTS.has(p) && (opens || ref[at - 2] !== p) ? 1 : 0;
+            // On a tie, consuming the reference beats an insertion, so a correct recitation keeps advancing.
+            if (cost[i - 1] + s <= bc) {
+              bc = cost[i - 1] + s;
+              bo = origin[i - 1];
+              be = edits[i - 1] + edit;
+              if (counting) bm = (opens ? 0 : matches[i - 1]) + 1 - edit;
+              if (consonants) {
+                bq = (opens ? 0 : consonantHits[i - 1]) + hit;
+                br = opens ? matches[i - 1] : previous[i - 1];
+              }
+            }
+            if (opens && from !== best && from < jumpsTo) {
+              // refinements.restartNoEntry: back to the first word of the surah the search is in is a restart, no entry.
+              const enter = entry && !(options.restartNoEntry && !crossing(from)) ? entry : 0;
+              const j = base + JUMP_COST + Math.abs(from - best) * JUMP_DISTANCE + s - entry + enter + (entry ? 0 : crossing(from));
+              if (j < bc) {
+                bc = j;
+                bo = from;
+                be = edit;
+                bm = 1 - edit;
+                bq = hit;
+                br = 0;
+              }
+            }
+            const d = c[i - 1] + deletionCost(ref, from) + entry;
+            if (d < bc) {
+              bc = d;
+              bo = o[i - 1];
+              be = e[i - 1] + 1;
+              if (counting) bm = opens ? 0 : m[i - 1];
+              if (consonants) {
+                bq = opens ? 0 : q[i - 1];
+                br = opens ? m[i - 1] : r[i - 1];
+              }
             }
           }
-          const from = at - 1;
-          if (from !== best && from < jumpsTo && wordStarts.has(from)) {
-            // refinements.restartNoEntry: back to the first word of the surah the search is in is a restart, no entry.
-            const enter = entry(at - 1) && !(options.restartNoEntry && !crossing(from)) ? entry(at - 1) : 0;
-            const j = base + JUMP_COST + Math.abs(from - best) * JUMP_DISTANCE + s - entry(at - 1) + enter + (entry(at - 1) ? 0 : crossing(from));
-            if (j < bc) {
-              bc = j;
-              bo = from;
-              be = edit;
-              bm = 1 - edit;
-              bq = hit;
-              br = 0;
-            }
-          }
-          const d = c[i - 1] + deletionCost(ref, at - 1) + entry(at - 1);
-          if (d < bc) {
-            bc = d;
-            bo = o[i - 1];
-            be = e[i - 1] + 1;
-            if (counting) bm = opens ? 0 : m[i - 1];
-            if (consonants) {
-              bq = opens ? 0 : q[i - 1];
-              br = opens ? m[i - 1] : r[i - 1];
-            }
+          c[i] = bc;
+          o[i] = bo;
+          e[i] = be;
+          if (counting) m[i] = bm;
+          if (consonants) {
+            q[i] = bq;
+            r[i] = br;
           }
         }
-        c[i] = bc;
-        o[i] = bo;
-        e[i] = be;
-        if (counting) m[i] = bm;
-        if (consonants) {
-          q[i] = bq;
-          r[i] = br;
-        }
-      }
 
-      // Lowest cost wins; ties go to the state nearest plain forward progress.
-      let k = -1;
-      for (let i = 0; i < n; i++) {
-        if (k === -1 || c[i] < c[k] || (c[i] === c[k] && Math.abs(lo + i - best - 1) < Math.abs(lo + k - best - 1))) k = i;
+        // Lowest cost wins; ties go to the state nearest plain forward progress.
+        k = -1;
+        for (let i = 0; i < n; i++) {
+          if (k === -1 || c[i] < c[k] || (c[i] === c[k] && Math.abs(lo + i - best - 1) < Math.abs(lo + k - best - 1))) k = i;
+        }
+        const min = c[k];
+        for (let i = 0; i < n; i++) c[i] -= min;
+        recent.push(min - base);
       }
-      const min = c[k];
-      for (let i = 0; i < n; i++) c[i] -= min;
-      recent.push(min - base);
       if (recent.length > RECENT) recent.shift();
       cost = c;
       origin = o;

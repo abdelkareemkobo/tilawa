@@ -3,7 +3,8 @@
  * QuickJS on Android). Evaluating `dist/embedded/tilawa-embedded.js` defines the global `Tilawa`
  * (`Tilawa.create`, `Tilawa.version`). The native host downloads and caches files, runs ONNX Runtime and records audio.
  */
-import type { ErrorClass, V6GateConfig } from "./engine/index.js";
+import type { ErrorClass, loadReferenceIndex, ReferenceAsset, ReferenceAssetV6, V6GateConfig } from "./engine/index.js";
+import type { ReferenceFile } from "./defaults.js";
 import { MicrophoneError } from "./errors.js";
 import { ALL_CLASSES } from "./runtime/capabilities.js";
 import type { InferenceBackend, LoadedModel, ModelManifest, Tensor } from "./runtime/model.js";
@@ -48,12 +49,21 @@ export interface Host {
   run(model: ModelHandle, feeds: HostTensor[]): Maybe<HostTensor[]>;
   release(model: ModelHandle): Maybe<void>;
   loadText(file: HostFile): Maybe<string>;
+  /** Returns the exact text after verifying file.sha256, including cache hits. Reject mismatches. */
+  loadVerifiedText?(file: HostFile): string;
   platform?: string;
   app?: string;
   backend?: string;
   store?: TelemetryStore;
   fetch?: (request: { url: string; method: string; headers: Record<string, string>; body: string | null }) => Maybe<{ status: number; body?: string }>;
 }
+
+/** A bundle-local binding injected only by scripts/android-vocabulary.mjs. */
+export interface AndroidVocabulary {
+  load(host: Host, base: string, file: ReferenceFile): ReferenceAsset | ReferenceAssetV6 | undefined;
+  index: typeof loadReferenceIndex;
+}
+declare const __tilawaAndroidVocabulary: AndroidVocabulary;
 
 export interface EmbeddedOptions extends TilawaOptions {
   /** Custom v6 stream manifest outside the registry (test fixtures / local builds). */
@@ -127,6 +137,7 @@ function platform(host: Host): Platform<EmbeddedOptions> {
       return { model, info: infoFor(model, ctx.registry) };
     },
     loadReference: async (_o, ctx, ref) =>
+      (typeof __tilawaAndroidVocabulary !== "undefined" && __tilawaAndroidVocabulary.load(host, ctx.assetBase, ref)) ||
       JSON.parse(await host.loadText({ url: ctx.assetBase + ref.path, key: ref.path, bytes: ref.bytes, sha256: ref.sha256 })),
     async listen() {
       throw new MicrophoneError("unavailable", "The host records audio: push it with session.pushAudio(samples, sampleRate)");

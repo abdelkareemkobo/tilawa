@@ -19,6 +19,9 @@ import { sha256Hex } from "./util.js";
 import { createTelemetry } from "./telemetry.js";
 import type { Telemetry, TelemetryDefaults, TelemetryOptions } from "./telemetry.js";
 
+// An injected identifier (not import.meta, which also has to parse in React Native).
+declare const __tilawaAndroidVocabulary: { index: typeof loadReferenceIndex };
+
 export const BUNDLED_PHRASES = phrasesV1 as PhraseAsset;
 
 export interface LoadProgress {
@@ -228,7 +231,7 @@ async function load<O extends TilawaOptions>(platform: Platform<O>, o: O, teleme
   let engine;
   try {
     engine = createEngine({
-      reference: loadReferenceIndex(r.value),
+      reference: ((typeof __tilawaAndroidVocabulary !== "undefined" && __tilawaAndroidVocabulary.index) || loadReferenceIndex)(r.value),
       phrases: o.phrases ?? BUNDLED_PHRASES,
       model,
       recordEvidence: o.recordEvidence,

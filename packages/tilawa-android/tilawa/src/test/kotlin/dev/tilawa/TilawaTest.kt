@@ -82,7 +82,7 @@ class TilawaTest {
     }
 
     @Test fun `the AAR ships the built @tilawa core embedded bundle`() =
-        assertArrayEquals(File(core, "dist/embedded/tilawa-embedded.js").readBytes(), bundle.readBytes())
+        assertArrayEquals(File(System.getProperty("tilawa.bundle")!!).readBytes(), bundle.readBytes())
 
     @Test fun `pronunciation mode goes to the engine as its policy JSON`() {
         assertEquals("true", SessionPolicy(pronunciation = SessionPolicy.Pronunciation.All).toJson().get("pronunciation").toString())
